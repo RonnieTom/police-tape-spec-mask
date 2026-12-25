@@ -1,4 +1,4 @@
-"""Build the display mark and favicon from the user-supplied 400x400 logo.
+"""Build the transparent browser-tab favicon from the supplied 400x400 logo.
 
 Run from any directory after replacing assets/logo.png with a new source:
     python tools/make_logo_assets.py
@@ -27,14 +27,9 @@ def main():
     side = max(tight.size)
     mark = Image.new("RGBA", (side, side), (0, 0, 0, 0))
     mark.paste(tight, ((side - tight.width) // 2, (side - tight.height) // 2), tight)
-    mark.save(ASSETS / "logo-mark.png", optimize=True)
-
-    # A dark favicon tile keeps the white parts of the mark readable in light tabs.
-    icon = Image.new("RGBA", (128, 128), (0, 0, 0, 255))
-    icon.alpha_composite(mark.resize((116, 116), Image.Resampling.LANCZOS), (6, 6))
-    icon.save(ASSETS / "favicon.png", optimize=True)
-    print("logo-mark.png", mark.size, (ASSETS / "logo-mark.png").stat().st_size)
-    print("favicon.png", icon.size, (ASSETS / "favicon.png").stat().st_size)
+    # The favicon is used only in the browser tab; keep its transparent background.
+    mark.save(ASSETS / "favicon.png", optimize=True)
+    print("favicon.png", mark.size, (ASSETS / "favicon.png").stat().st_size)
 
 
 if __name__ == "__main__":

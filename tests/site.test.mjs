@@ -98,17 +98,26 @@ try {
   assert.equal(await page.locator('html').getAttribute('dir'), 'ltr');
   assert.equal(await page.locator('h1').textContent(), 'Spec Mask Generator');
   assert.equal(await page.locator('#dropzone').textContent(), 'Click or drop artwork');
-  assert.equal(await page.locator('#brandLogo').getAttribute('src'), './assets/logo-mark.png');
-  assert.equal(await page.locator('#brandLogo').getAttribute('alt'), 'RT Development');
-  await page.waitForFunction(() => { const img = document.querySelector('#brandLogo'); return img.complete && img.naturalWidth > 0; });
-  assert.deepEqual(await page.locator('#brandLogo').evaluate((img) => {
-    const rect = img.getBoundingClientRect(); const mark = img.parentElement; const markRect = mark.getBoundingClientRect(); const style = getComputedStyle(mark);
-    return { naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight, width: rect.width, height: rect.height, markWidth: markRect.width, markHeight: markRect.height, background: style.backgroundColor, radius: style.borderRadius };
-  }), { naturalWidth: 323, naturalHeight: 323, width: 112, height: 112, markWidth: 112, markHeight: 112, background: 'rgb(0, 0, 0)', radius: '18px' });
-  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'), './assets/favicon.png');
-  assert.deepEqual(await page.evaluate(() => new Promise((resolve) => {
-    const icon = new Image(); icon.onload = () => resolve([icon.naturalWidth, icon.naturalHeight]); icon.onerror = () => resolve(null); icon.src = document.querySelector('link[rel="icon"]').href;
-  })), [128, 128]);
+  assert.equal(await page.locator('#brandLogo').count(), 0, 'no logo in the converter body');
+  assert.equal(await page.locator('.brand-mark').count(), 0, 'no logo tile in the converter body');
+  assert.equal(await page.locator('main img:visible').count(), 0, 'no visible image before upload');
+  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'), './assets/favicon.png?v=6');
+  const faviconInfo = await page.evaluate(() => new Promise((resolve) => {
+    const icon = new Image();
+    icon.onload = () => {
+      const canvas = document.createElement('canvas'); canvas.width = icon.naturalWidth; canvas.height = icon.naturalHeight;
+      const context = canvas.getContext('2d'); context.drawImage(icon, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let transparent = 0; let ink = 0;
+      for (let i = 3; i < pixels.length; i += 4) { if (pixels[i] === 0) transparent += 1; else if (pixels[i] > 0) ink += 1; }
+      resolve({ width: canvas.width, height: canvas.height, cornerAlpha: pixels[3], transparent, ink });
+    };
+    icon.onerror = () => resolve(null);
+    icon.src = document.querySelector('link[rel="icon"]').href;
+  }));
+  assert.equal(faviconInfo.width, 323); assert.equal(faviconInfo.height, 323); assert.equal(faviconInfo.cornerAlpha, 0);
+  assert.ok(faviconInfo.transparent > 50000, 'favicon background must stay transparent');
+  assert.ok(faviconInfo.ink > 10000, 'favicon must contain the visible logo');
   assert.equal(await page.locator('#language option').count(), 14);
   assert.equal(await page.locator('#language').inputValue(), 'en');
   assert.equal(await page.locator('#ddsResolution').inputValue(), '4096x512');
@@ -119,7 +128,7 @@ try {
   assert.equal(await page.locator('#preset').count(), 0);
   assert.equal(await page.locator('#ddsQuality').count(), 0);
   assert.deepEqual(await page.evaluate(() => ({ bg: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color })), { bg: 'rgb(255, 255, 255)', ink: 'rgb(0, 0, 0)' });
-  await page.screenshot({ path: path.join(artifacts, 'v5-01-light-desktop.png'), fullPage: true });
+  await page.screenshot({ path: path.join(artifacts, 'v6-01-light-desktop.png'), fullPage: true });
 
   await page.evaluate(() => {
     window.__vtCalls = 0;
@@ -133,7 +142,7 @@ try {
   assert.ok(during.animations >= 1);
   assert.deepEqual(await page.evaluate(() => ({ bg: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color })), { bg: 'rgb(0, 0, 0)', ink: 'rgb(255, 255, 255)' });
   await page.waitForTimeout(250);
-  await page.screenshot({ path: path.join(artifacts, 'v5-02-theme-reveal-mid.png'), fullPage: false });
+  await page.screenshot({ path: path.join(artifacts, 'v6-02-theme-reveal-mid.png'), fullPage: false });
   await page.waitForTimeout(650);
   const afterReveal = await page.evaluate(() => document.getAnimations({ subtree: true }).map((a) => ({ state: a.playState, endTime: a.effect.getComputedTiming().endTime })));
   assert.ok(afterReveal.every((a) => (a.state === 'finished' || a.state === 'idle') && a.endTime <= 620));
@@ -146,7 +155,7 @@ try {
     if (!await page.locator('#result').evaluate((el) => el.hidden)) break;
     const state = await page.evaluate(() => ({ p: document.querySelector('#progressPercent').textContent, s: document.querySelector('#stageLabel').textContent }));
     seen.add(`${state.p} ${state.s}`);
-    if (!progressShot && Number.parseInt(state.p, 10) >= 25) { progressShot = true; await page.screenshot({ path: path.join(artifacts, 'v5-03-dark-progress.png'), fullPage: true }); }
+    if (!progressShot && Number.parseInt(state.p, 10) >= 25) { progressShot = true; await page.screenshot({ path: path.join(artifacts, 'v6-03-dark-progress.png'), fullPage: true }); }
     await page.waitForTimeout(15);
   }
   await page.locator('#result').waitFor({ state: 'visible', timeout: 60000 });
@@ -154,7 +163,7 @@ try {
   assert.equal(await page.locator('#working').isVisible(), false);
   assert.equal(await page.locator('#resultName').textContent(), 'lapd_art_spec.dds');
   assert.deepEqual(await page.locator('#resultPreview').evaluate((img) => [img.complete, img.naturalWidth, img.naturalHeight]), [true, 4096, 512]);
-  await page.screenshot({ path: path.join(artifacts, 'v5-04-dark-result-4096x512-mip13.png'), fullPage: true });
+  await page.screenshot({ path: path.join(artifacts, 'v6-04-dark-result-4096x512-mip13.png'), fullPage: true });
   let download = await chooseDownload(page, '#downloadDds', path.join(artifacts, 'v4_4096x512_mip13.dds'));
   assert.equal(download.suggestedFilename(), 'lapd_art_spec.dds');
   let raw = fs.readFileSync(path.join(artifacts, 'v4_4096x512_mip13.dds'));
@@ -184,7 +193,7 @@ try {
   raw = fs.readFileSync(path.join(artifacts, 'v4_2048x256_mip07.dds'));
   assert.deepEqual(inspectDds(raw), { height: 256, width: 2048, pitch: 8192, mips: 7 });
   assert.equal(raw.length, expectedDdsBytes(2048, 256, 7));
-  await page.screenshot({ path: path.join(artifacts, 'v5-05-2048x256-mip07.png'), fullPage: true });
+  await page.screenshot({ path: path.join(artifacts, 'v6-05-2048x256-mip07.png'), fullPage: true });
 
   await changeSettingAndWait(page, '#ddsResolution', '1x1', 1, 1);
   assert.equal(await page.locator('#ddsMips').inputValue(), '1');
@@ -271,7 +280,7 @@ try {
     assert.equal(await lp.locator('#ddsMips').getAttribute('aria-label'), expected.ddsMips);
     assert.equal(await lp.locator('[data-theme-choice="light"]').getAttribute('aria-label'), expected.light);
     assert.equal(await lp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
-    if (['zh-CN', 'ar', 'de'].includes(code)) await lp.screenshot({ path: path.join(artifacts, `v5-locale-${code}.png`), fullPage: true });
+    if (['zh-CN', 'ar', 'de'].includes(code)) await lp.screenshot({ path: path.join(artifacts, `v6-locale-${code}.png`), fullPage: true });
     await lctx.close();
   }
   console.log('14 browser-language locales passed');
@@ -314,7 +323,7 @@ try {
   assert.equal(await mp.locator('#ddsResolution').inputValue(), '4096x512');
   assert.equal(await mp.locator('#ddsMips').inputValue(), '13');
   assert.equal(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
-  await mp.screenshot({ path: path.join(artifacts, 'v5-mobile-light-zh.png'), fullPage: true });
+  await mp.screenshot({ path: path.join(artifacts, 'v6-mobile-light-zh.png'), fullPage: true });
   await mp.locator('[data-theme-choice="dark"]').click();
   await mp.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   await mp.waitForTimeout(750);
@@ -322,11 +331,11 @@ try {
   await mp.locator('#result').waitFor({ state: 'visible', timeout: 60000 });
   assert.equal(await mp.locator('#stageLabel').textContent(), I18N['zh-CN'].stageDone);
   assert.equal(await mp.locator('#againButton').textContent(), I18N['zh-CN'].again);
-  await mp.screenshot({ path: path.join(artifacts, 'v5-mobile-dark-result-zh.png'), fullPage: true });
+  await mp.screenshot({ path: path.join(artifacts, 'v6-mobile-dark-result-zh.png'), fullPage: true });
   await mctx.close();
 
   assert.deepEqual(errors, []);
-  console.log('SITE V5 TEST PASSED', JSON.stringify({ seenProgressStates: seen.size, languages: Object.keys(LOCALE_SAMPLES).length, independentMipCounts: 13, topResolutions: 13, consoleErrors: 0 }));
+  console.log('SITE V6 TEST PASSED', JSON.stringify({ seenProgressStates: seen.size, languages: Object.keys(LOCALE_SAMPLES).length, independentMipCounts: 13, topResolutions: 13, consoleErrors: 0 }));
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));
