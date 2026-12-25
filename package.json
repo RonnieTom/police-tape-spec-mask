@@ -1,0 +1,12 @@
+{
+  "name": "police-tape-spec-mask",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Browser-only GTA V normal_spec.sps specular mask generator for police tape artwork.",
+  "scripts": {
+    "test": "node tests/site.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
