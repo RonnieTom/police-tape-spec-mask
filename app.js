@@ -16,8 +16,8 @@
   const byId = (id) => document.getElementById(id);
   const ui = {
     language: byId('language'),
-    quality: byId('ddsQuality'),
-    resolution: byId('resolution'),
+    resolution: byId('ddsResolution'),
+    mips: byId('ddsMips'),
     themeSwitch: document.querySelector('.theme-switch'),
     input: byId('fileInput'),
     dropzone: byId('dropzone'),
@@ -100,7 +100,8 @@
       } catch (_) {}
     }
     ui.language.setAttribute('aria-label', t('language'));
-    ui.quality.setAttribute('aria-label', t('ddsQuality'));
+    ui.resolution.setAttribute('aria-label', t('ddsResolution'));
+    ui.mips.setAttribute('aria-label', t('ddsMips'));
     ui.themeSwitch.setAttribute('aria-label', t('theme'));
     for (const button of themeButtons) {
       const choice = button.dataset.themeChoice === 'light' ? 'light' : 'dark';
@@ -220,29 +221,43 @@
   }
 
   // ---------------------------------------------------------------------------
-  // DDS clarity 1..13
-  // Level N has top resolution 2^(N-1) x max(1, 2^(N-4)) and exactly N mips.
-  // 13 = 4096x512 master (13 mips); 12 = 2048x256 (12 mips); 1 = 1x1 (1 mip).
+  // DDS top resolution and mip count are independent choices. Any mip count
+  // from 1 up to the full chain length for that top size is valid. Changing
+  // mip count never changes the top-level resolution or pixels.
   // ---------------------------------------------------------------------------
-  function qualitySpec(value) {
-    let quality = Number.parseInt(value, 10);
-    if (!Number.isFinite(quality)) quality = 13;
-    quality = Math.max(1, Math.min(13, quality));
-    return {
-      quality,
-      width: 2 ** (quality - 1),
-      height: Math.max(1, 2 ** (quality - 4)),
-      mipCount: quality,
-    };
+  const RESOLUTIONS = Array.from({ length: 13 }, (_, index) => {
+    const width = 4096 >> index;
+    const height = Math.max(1, 512 >> index);
+    return { value: `${width}x${height}`, width, height, maxMips: Math.floor(Math.log2(Math.max(width, height))) + 1 };
+  });
+  let desiredMips = 13;
+
+  function resolutionSpec(value) {
+    return RESOLUTIONS.find((item) => item.value === value) || RESOLUTIONS[0];
   }
 
-  function updateQualityReadout() {
-    const spec = qualitySpec(ui.quality.value);
-    ui.resolution.textContent = `${spec.width} × ${spec.height}`;
+  function syncMipOptions() {
+    const spec = resolutionSpec(ui.resolution.value);
+    for (const option of ui.mips.options) {
+      option.disabled = Number(option.value) > spec.maxMips;
+    }
+    ui.mips.value = String(Math.min(desiredMips, spec.maxMips));
+    return { width: spec.width, height: spec.height, mipCount: Number(ui.mips.value) };
   }
 
-  ui.quality.addEventListener('change', () => {
-    updateQualityReadout();
+  function currentSettings() {
+    const spec = resolutionSpec(ui.resolution.value);
+    const mipCount = Number.parseInt(ui.mips.value, 10);
+    return { width: spec.width, height: spec.height, mipCount: Math.max(1, Math.min(spec.maxMips, mipCount)) };
+  }
+
+  ui.resolution.addEventListener('change', () => {
+    syncMipOptions();
+    if (currentFile) startJob();
+  });
+
+  ui.mips.addEventListener('change', () => {
+    desiredMips = Number(ui.mips.value);
     if (currentFile) startJob();
   });
 
@@ -358,8 +373,8 @@
     ui.progressBlock.hidden = false;
     setProgress(0, 'stageRead');
     const file = currentFile;
-    const quality = qualitySpec(ui.quality.value);
-    runConversion(file, quality, token)
+    const settings = currentSettings();
+    runConversion(file, settings, token)
       .then((result) => {
         if (token !== currentJob) return;
         showResult(result);
@@ -528,12 +543,12 @@
   // ---------------------------------------------------------------------------
   // Conversion: sRGB artwork -> ink coverage c -> film/ink gloss mix
   // ---------------------------------------------------------------------------
-  async function runConversion(file, quality, token) {
+  async function runConversion(file, settings, token) {
     const ensureCurrent = () => {
       if (token !== currentJob) throw cancelled();
     };
-    const width = quality.width;
-    const height = quality.height;
+    const width = settings.width;
+    const height = settings.height;
 
     setProgress(1, 'stageRead');
     const buffer = await readFile(file, token);
@@ -653,7 +668,7 @@
       ensureCurrent();
       setProgress(93, 'stagePack');
       await nextFrame();
-      const dds = await buildDds(output.data, width, height, quality.mipCount, ensureCurrent);
+      const dds = await buildDds(output.data, width, height, settings.mipCount, ensureCurrent);
       ensureCurrent();
 
       setProgress(100, 'stageDone');
@@ -682,7 +697,7 @@
     for (let i = 0; i < gray.length; i += 1) gray[i] = rgba[i * 4];
     levels.push({ width, height, gray });
 
-    while (width > 1 || height > 1) {
+    while (levels.length < expectedMips && (width > 1 || height > 1)) {
       const nextWidth = Math.max(1, Math.floor(width / 2));
       const nextHeight = Math.max(1, Math.floor(height / 2));
       const next = new Uint8Array(nextWidth * nextHeight);
@@ -780,7 +795,7 @@
     ui.result.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
   }
 
-  updateQualityReadout();
+  syncMipOptions();
   applyLanguage(initialLanguage());
   resetBoard();
   // Apply the detected language once more so reset's default stage label is localized.

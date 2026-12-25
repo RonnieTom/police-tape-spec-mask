@@ -18,7 +18,7 @@
       } catch (_) {}
     })();
   </script>
-  <link rel="stylesheet" href="./styles.css?v=3">
+  <link rel="stylesheet" href="./styles.css?v=4">
 </head>
 <body>
   <select id="language" class="language-select" aria-label="Language" autocomplete="off">
@@ -56,8 +56,24 @@
     <h1 data-i18n="title">Spec Mask Generator</h1>
 
     <div class="quality-row">
-      <label for="ddsQuality">DDS</label>
-      <select id="ddsQuality" aria-label="DDS quality">
+      <label for="ddsResolution">DDS</label>
+      <select id="ddsResolution" aria-label="DDS resolution">
+        <option value="4096x512">4096 × 512</option>
+        <option value="2048x256">2048 × 256</option>
+        <option value="1024x128">1024 × 128</option>
+        <option value="512x64">512 × 64</option>
+        <option value="256x32">256 × 32</option>
+        <option value="128x16">128 × 16</option>
+        <option value="64x8">64 × 8</option>
+        <option value="32x4">32 × 4</option>
+        <option value="16x2">16 × 2</option>
+        <option value="8x1">8 × 1</option>
+        <option value="4x1">4 × 1</option>
+        <option value="2x1">2 × 1</option>
+        <option value="1x1">1 × 1</option>
+      </select>
+      <label for="ddsMips">MIP</label>
+      <select id="ddsMips" aria-label="MIP levels">
         <option value="13">13</option>
         <option value="12">12</option>
         <option value="11">11</option>
@@ -72,7 +88,6 @@
         <option value="2">2</option>
         <option value="1">1</option>
       </select>
-      <span id="resolution" class="resolution">4096 × 512</span>
     </div>
 
     <div id="errorBox" class="error" role="alert" hidden></div>
@@ -112,7 +127,7 @@
     </section>
   </main>
 
-  <script src="./translations.js?v=3" defer></script>
-  <script src="./app.js?v=3" defer></script>
+  <script src="./translations.js?v=4" defer></script>
+  <script src="./app.js?v=4" defer></script>
 </body>
 </html>

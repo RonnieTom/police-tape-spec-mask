@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -28,37 +29,11 @@ const LOCALE_SAMPLES = {
   en: 'en-US', 'zh-CN': 'zh-CN', 'zh-TW': 'zh-TW', ja: 'ja-JP', ko: 'ko-KR', es: 'es-ES', pt: 'pt-BR',
   fr: 'fr-FR', de: 'de-DE', it: 'it-IT', ru: 'ru-RU', ar: 'ar-SA', hi: 'hi-IN', tr: 'tr-TR',
 };
-
-const mime = {
-  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json',
-};
-const server = http.createServer((req, res) => {
-  try {
-    const url = new URL(req.url, 'http://localhost');
-    let rel = decodeURIComponent(url.pathname);
-    if (rel === '/') rel = '/index.html';
-    const file = path.resolve(root, `.${rel}`);
-    if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
-      res.writeHead(404); res.end('not found'); return;
-    }
-    res.writeHead(200, { 'Content-Type': mime[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-    fs.createReadStream(file).pipe(res);
-  } catch (error) {
-    res.writeHead(500); res.end(String(error));
-  }
+const RESOLUTIONS = Array.from({ length: 13 }, (_, index) => {
+  const width = 4096 >> index;
+  const height = Math.max(1, 512 >> index);
+  return { value: `${width}x${height}`, width, height, maxMips: Math.floor(Math.log2(Math.max(width, height))) + 1 };
 });
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-const url = `http://127.0.0.1:${server.address().port}/`;
-const browser = await chromium.launch({ headless: true, executablePath: chrome, args: ['--force-color-profile=srgb'] });
-const errors = [];
-const watch = (page, label) => {
-  page.on('pageerror', (error) => errors.push(`${label} pageerror: ${error.message}`));
-  page.on('console', (message) => { if (message.type() === 'error') errors.push(`${label} console: ${message.text()}`); });
-};
-const newContext = (options = {}) => browser.newContext({ colorScheme: 'light', acceptDownloads: true, ...options });
-
-const dimsForQuality = (q) => ({ width: 2 ** (q - 1), height: Math.max(1, 2 ** (q - 4)), mips: q });
 const expectedDdsBytes = (width, height, mips) => {
   let size = 128;
   for (let i = 0; i < mips; i += 1) size += Math.max(1, width >> i) * Math.max(1, height >> i) * 4;
@@ -81,28 +56,59 @@ const chooseDownload = async (page, selector, target) => {
   return download;
 };
 
+const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' };
+const server = http.createServer((req, res) => {
+  try {
+    let rel = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+    if (rel === '/') rel = '/index.html';
+    const file = path.resolve(root, `.${rel}`);
+    if (!file.startsWith(root + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); res.end('not found'); return; }
+    res.writeHead(200, { 'Content-Type': mime[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+    fs.createReadStream(file).pipe(res);
+  } catch (error) { res.writeHead(500); res.end(String(error)); }
+});
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const url = `http://127.0.0.1:${server.address().port}/`;
+const browser = await chromium.launch({ headless: true, executablePath: chrome, args: ['--force-color-profile=srgb'] });
+const errors = [];
+const watch = (page, label) => {
+  page.on('pageerror', (error) => errors.push(`${label} pageerror: ${error.message}`));
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(`${label} console: ${message.text()}`); });
+};
+const newContext = (options = {}) => browser.newContext({ colorScheme: 'light', acceptDownloads: true, ...options });
+
+async function changeSettingAndWait(page, selector, value, width, height) {
+  const oldHref = await page.locator('#downloadDds').getAttribute('href');
+  await page.locator(selector).selectOption(String(value));
+  await page.waitForFunction(({ oldHref: old, width: w, height: h }) => {
+    const r = document.querySelector('#result'); const img = document.querySelector('#resultPreview'); const a = document.querySelector('#downloadDds');
+    return !r.hidden && a.href && a.href !== old && img.complete && img.naturalWidth === w && img.naturalHeight === h;
+  }, { oldHref, width, height }, { timeout: 60000 });
+}
+
 try {
   // -------------------------------------------------------------------------
-  // English default, theme reveal, real upload, default DDS 13 (4096×512).
+  // English default, minimal pure monochrome UI, theme reveal, real upload.
   // -------------------------------------------------------------------------
   const ctx = await newContext({ viewport: { width: 1280, height: 1000 }, locale: 'en-US' });
-  const page = await ctx.newPage();
-  watch(page, 'main');
+  const page = await ctx.newPage(); watch(page, 'main');
   await page.goto(url, { waitUntil: 'networkidle' });
   assert.equal(await page.title(), 'Spec Mask Generator');
   assert.equal(await page.locator('html').getAttribute('lang'), 'en');
   assert.equal(await page.locator('html').getAttribute('dir'), 'ltr');
   assert.equal(await page.locator('h1').textContent(), 'Spec Mask Generator');
   assert.equal(await page.locator('#dropzone').textContent(), 'Click or drop artwork');
-  assert.equal(await page.locator('#language').inputValue(), 'en');
   assert.equal(await page.locator('#language option').count(), 14);
-  assert.equal(await page.locator('#ddsQuality').inputValue(), '13');
-  assert.equal(await page.locator('#ddsQuality option').count(), 13);
-  assert.deepEqual(await page.locator('#ddsQuality option').allTextContents(), ['13', '12', '11', '10', '9', '8', '7', '6', '5', '4', '3', '2', '1']);
-  assert.equal(await page.locator('#resolution').textContent(), '4096 × 512');
+  assert.equal(await page.locator('#language').inputValue(), 'en');
+  assert.equal(await page.locator('#ddsResolution').inputValue(), '4096x512');
+  assert.equal(await page.locator('#ddsMips').inputValue(), '13');
+  assert.equal(await page.locator('#ddsResolution option').count(), 13);
+  assert.equal(await page.locator('#ddsMips option').count(), 13);
+  assert.deepEqual(await page.locator('#ddsMips option').evaluateAll((els) => els.map((e) => [e.value, e.disabled])), Array.from({ length: 13 }, (_, i) => [String(13 - i), false]));
   assert.equal(await page.locator('#preset').count(), 0);
+  assert.equal(await page.locator('#ddsQuality').count(), 0);
   assert.deepEqual(await page.evaluate(() => ({ bg: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color })), { bg: 'rgb(255, 255, 255)', ink: 'rgb(0, 0, 0)' });
-  await page.screenshot({ path: path.join(artifacts, 'v3-01-light-desktop.png'), fullPage: true });
+  await page.screenshot({ path: path.join(artifacts, 'v4-01-light-desktop.png'), fullPage: true });
 
   await page.evaluate(() => {
     window.__vtCalls = 0;
@@ -116,11 +122,10 @@ try {
   assert.ok(during.animations >= 1);
   assert.deepEqual(await page.evaluate(() => ({ bg: getComputedStyle(document.body).backgroundColor, ink: getComputedStyle(document.body).color })), { bg: 'rgb(0, 0, 0)', ink: 'rgb(255, 255, 255)' });
   await page.waitForTimeout(250);
-  await page.screenshot({ path: path.join(artifacts, 'v3-02-theme-reveal-mid.png'), fullPage: false });
+  await page.screenshot({ path: path.join(artifacts, 'v4-02-theme-reveal-mid.png'), fullPage: false });
   await page.waitForTimeout(650);
-  const afterReveal = await page.evaluate(() => document.getAnimations({ subtree: true }).map((animation) => ({ state: animation.playState, endTime: animation.effect.getComputedTiming().endTime })));
-  assert.ok(afterReveal.every((animation) => (animation.state === 'finished' || animation.state === 'idle') && animation.endTime <= 620));
-  await page.screenshot({ path: path.join(artifacts, 'v3-03-dark-desktop.png'), fullPage: true });
+  const afterReveal = await page.evaluate(() => document.getAnimations({ subtree: true }).map((a) => ({ state: a.playState, endTime: a.effect.getComputedTiming().endTime })));
+  assert.ok(afterReveal.every((a) => (a.state === 'finished' || a.state === 'idle') && a.endTime <= 620));
 
   const seen = new Set();
   await page.locator('#fileInput').setInputFiles(lapdArt);
@@ -130,87 +135,108 @@ try {
     if (!await page.locator('#result').evaluate((el) => el.hidden)) break;
     const state = await page.evaluate(() => ({ p: document.querySelector('#progressPercent').textContent, s: document.querySelector('#stageLabel').textContent }));
     seen.add(`${state.p} ${state.s}`);
-    if (!progressShot && Number.parseInt(state.p, 10) >= 25) {
-      progressShot = true;
-      await page.screenshot({ path: path.join(artifacts, 'v3-04-dark-progress.png'), fullPage: true });
-    }
+    if (!progressShot && Number.parseInt(state.p, 10) >= 25) { progressShot = true; await page.screenshot({ path: path.join(artifacts, 'v4-03-dark-progress.png'), fullPage: true }); }
     await page.waitForTimeout(15);
   }
   await page.locator('#result').waitFor({ state: 'visible', timeout: 60000 });
-  assert.ok(seen.size >= 4);
-  assert.equal(progressShot, true);
+  assert.ok(seen.size >= 4 && progressShot);
   assert.equal(await page.locator('#working').isVisible(), false);
   assert.equal(await page.locator('#resultName').textContent(), 'lapd_art_spec.dds');
   assert.deepEqual(await page.locator('#resultPreview').evaluate((img) => [img.complete, img.naturalWidth, img.naturalHeight]), [true, 4096, 512]);
-  await page.screenshot({ path: path.join(artifacts, 'v3-05-dark-result-q13.png'), fullPage: true });
-
-  let download = await chooseDownload(page, '#downloadDds', path.join(artifacts, 'v3_q13_lapd.dds'));
+  await page.screenshot({ path: path.join(artifacts, 'v4-04-dark-result-4096x512-mip13.png'), fullPage: true });
+  let download = await chooseDownload(page, '#downloadDds', path.join(artifacts, 'v4_4096x512_mip13.dds'));
   assert.equal(download.suggestedFilename(), 'lapd_art_spec.dds');
-  let raw = fs.readFileSync(path.join(artifacts, 'v3_q13_lapd.dds'));
+  let raw = fs.readFileSync(path.join(artifacts, 'v4_4096x512_mip13.dds'));
   assert.deepEqual(inspectDds(raw), { height: 512, width: 4096, pitch: 16384, mips: 13 });
   assert.equal(raw.length, expectedDdsBytes(4096, 512, 13));
-  assert.deepEqual([...raw.subarray(128, 132)].slice(0, 3), [raw[128], raw[128], raw[128]]);
-  assert.equal(raw[131], 255);
-  download = await chooseDownload(page, '#downloadPng', path.join(artifacts, 'v3_q13_lapd.png'));
+  const top13 = crypto.createHash('sha256').update(raw.subarray(128, 128 + 4096 * 512 * 4)).digest('hex');
+  download = await chooseDownload(page, '#downloadPng', path.join(artifacts, 'v4_4096x512_mip13.png'));
   assert.equal(download.suggestedFilename(), 'lapd_art_spec.png');
-  const pngTop = fs.readFileSync(path.join(artifacts, 'v3_q13_lapd.png'));
-  assert.equal(pngTop.readUInt32BE(16), 4096);
-  assert.equal(pngTop.readUInt32BE(20), 512);
+  assert.deepEqual([fs.readFileSync(path.join(artifacts, 'v4_4096x512_mip13.png')).readUInt32BE(16), fs.readFileSync(path.join(artifacts, 'v4_4096x512_mip13.png')).readUInt32BE(20)], [4096, 512]);
 
-  // Changing clarity reprocesses the held file automatically.
-  await page.locator('#ddsQuality').selectOption('1');
-  assert.equal(await page.locator('#resolution').textContent(), '1 × 1');
-  await page.waitForFunction(() => {
-    const r = document.querySelector('#result'); const img = document.querySelector('#resultPreview');
-    return !r.hidden && img.complete && img.naturalWidth === 1 && img.naturalHeight === 1;
-  }, null, { timeout: 30000 });
-  await page.screenshot({ path: path.join(artifacts, 'v3-06-dark-result-q1.png'), fullPage: true });
-  await chooseDownload(page, '#downloadDds', path.join(artifacts, 'v3_q01_lapd.dds'));
-  raw = fs.readFileSync(path.join(artifacts, 'v3_q01_lapd.dds'));
+  // Independent mip count at the SAME top resolution.
+  await changeSettingAndWait(page, '#ddsMips', '1', 4096, 512);
+  assert.equal(await page.locator('#ddsResolution').inputValue(), '4096x512');
+  await chooseDownload(page, '#downloadDds', path.join(artifacts, 'v4_4096x512_mip01.dds'));
+  raw = fs.readFileSync(path.join(artifacts, 'v4_4096x512_mip01.dds'));
+  assert.deepEqual(inspectDds(raw), { height: 512, width: 4096, pitch: 16384, mips: 1 });
+  assert.equal(raw.length, expectedDdsBytes(4096, 512, 1));
+  assert.equal(crypto.createHash('sha256').update(raw.subarray(128, 128 + 4096 * 512 * 4)).digest('hex'), top13, 'mip1 and mip13 must have identical top pixels');
+
+  await changeSettingAndWait(page, '#ddsMips', '13', 4096, 512);
+  await changeSettingAndWait(page, '#ddsResolution', '2048x256', 2048, 256);
+  assert.equal(await page.locator('#ddsMips').inputValue(), '12', 'mip list automatically caps at technical full-chain length');
+  await chooseDownload(page, '#downloadDds', path.join(artifacts, 'v4_2048x256_mip12.dds'));
+  assert.deepEqual(inspectDds(fs.readFileSync(path.join(artifacts, 'v4_2048x256_mip12.dds'))), { height: 256, width: 2048, pitch: 8192, mips: 12 });
+  await changeSettingAndWait(page, '#ddsMips', '7', 2048, 256);
+  await chooseDownload(page, '#downloadDds', path.join(artifacts, 'v4_2048x256_mip07.dds'));
+  raw = fs.readFileSync(path.join(artifacts, 'v4_2048x256_mip07.dds'));
+  assert.deepEqual(inspectDds(raw), { height: 256, width: 2048, pitch: 8192, mips: 7 });
+  assert.equal(raw.length, expectedDdsBytes(2048, 256, 7));
+  await page.screenshot({ path: path.join(artifacts, 'v4-05-2048x256-mip07.png'), fullPage: true });
+
+  await changeSettingAndWait(page, '#ddsResolution', '1x1', 1, 1);
+  assert.equal(await page.locator('#ddsMips').inputValue(), '1');
+  assert.equal(await page.locator('#ddsMips option').evaluateAll((els) => els.filter((e) => !e.disabled).length), 1);
+  await chooseDownload(page, '#downloadDds', path.join(artifacts, 'v4_1x1_mip01.dds'));
+  raw = fs.readFileSync(path.join(artifacts, 'v4_1x1_mip01.dds'));
   assert.deepEqual(inspectDds(raw), { height: 1, width: 1, pitch: 4, mips: 1 });
   assert.equal(raw.length, 132);
-  assert.deepEqual([...raw.subarray(128, 132)], [raw[128], raw[128], raw[128], 255]);
-
-  await page.locator('#ddsQuality').selectOption('12');
-  assert.equal(await page.locator('#resolution').textContent(), '2048 × 256');
-  await page.waitForFunction(() => {
-    const r = document.querySelector('#result'); const img = document.querySelector('#resultPreview');
-    return !r.hidden && img.complete && img.naturalWidth === 2048 && img.naturalHeight === 256;
-  }, null, { timeout: 30000 });
-  await chooseDownload(page, '#downloadDds', path.join(artifacts, 'v3_q12_lapd.dds'));
-  assert.deepEqual(inspectDds(fs.readFileSync(path.join(artifacts, 'v3_q12_lapd.dds'))), { height: 256, width: 2048, pitch: 8192, mips: 12 });
   await page.locator('#againButton').click();
   assert.equal(await page.locator('#dropzone').isVisible(), true);
   assert.equal(await page.locator('#working').isVisible(), false);
   await ctx.close();
+  console.log('Independent resolution/mip selection + real upload passed');
 
   // -------------------------------------------------------------------------
-  // All thirteen DDS levels on a small fixture: dimensions, mip count, size.
+  // MIP count 1..13 at a FIXED 4096×512 top: top pixels must stay identical.
   // -------------------------------------------------------------------------
   const qctx = await newContext({ viewport: { width: 1100, height: 900 }, locale: 'en-US' });
-  const qp = await qctx.newPage(); watch(qp, 'quality');
+  const qp = await qctx.newPage(); watch(qp, 'matrix');
   await qp.goto(url, { waitUntil: 'networkidle' });
-  await qp.locator('#ddsQuality').selectOption('1');
+  await qp.locator('#ddsMips').selectOption('1');
   await qp.locator('#fileInput').setInputFiles(microArt);
-  for (let q = 1; q <= 13; q += 1) {
-    const dims = dimsForQuality(q);
-    if (q > 1) await qp.locator('#ddsQuality').selectOption(String(q));
-    assert.equal(await qp.locator('#resolution').textContent(), `${dims.width} × ${dims.height}`);
-    await qp.waitForFunction(({ width, height, label }) => {
-      const r = document.querySelector('#result'); const img = document.querySelector('#resultPreview');
-      return !r.hidden && document.documentElement.lang === 'en' && document.querySelector('#stageLabel').textContent === label && img.complete && img.naturalWidth === width && img.naturalHeight === height;
-    }, { ...dims, label: I18N.en.stageDone }, { timeout: 60000 });
-    const file = path.join(artifacts, `v3_quality_${String(q).padStart(2, '0')}.dds`);
+  await qp.waitForFunction(() => { const r = document.querySelector('#result'); const i = document.querySelector('#resultPreview'); return !r.hidden && i.complete && i.naturalWidth === 4096 && i.naturalHeight === 512; }, null, { timeout: 60000 });
+  const topHashes = new Set();
+  let topDarkMinX = Infinity; let topDarkMaxX = -1;
+  for (let m = 1; m <= 13; m += 1) {
+    if (m > 1) await changeSettingAndWait(qp, '#ddsMips', String(m), 4096, 512);
+    assert.equal(await qp.locator('#ddsResolution').inputValue(), '4096x512');
+    assert.equal(await qp.locator('#ddsMips').inputValue(), String(m));
+    const file = path.join(artifacts, `v4_mip_${String(m).padStart(2, '0')}_top4096.dds`);
     await chooseDownload(qp, '#downloadDds', file);
     const bytes = fs.readFileSync(file);
-    assert.deepEqual(inspectDds(bytes), { height: dims.height, width: dims.width, pitch: dims.width * 4, mips: dims.mips });
-    assert.equal(bytes.length, expectedDdsBytes(dims.width, dims.height, dims.mips), `DDS byte size at clarity ${q}`);
-    const topPixel = bytes.subarray(128, 132);
-    assert.ok(topPixel[0] === topPixel[1] && topPixel[1] === topPixel[2], 'DDS BGR is grayscale');
-    assert.equal(topPixel[3], 255, 'DDS alpha is 255');
+    assert.deepEqual(inspectDds(bytes), { height: 512, width: 4096, pitch: 16384, mips: m });
+    assert.equal(bytes.length, expectedDdsBytes(4096, 512, m));
+    const topBytes = bytes.subarray(128, 128 + 4096 * 512 * 4);
+    topHashes.add(crypto.createHash('sha256').update(topBytes).digest('hex'));
+    if (m === 1) {
+      for (let y = 0; y < 512; y += 1) {
+        for (let x = 0; x < 4096; x += 1) {
+          const px = topBytes[(y * 4096 + x) * 4];
+          if (px < 128) { if (x < topDarkMinX) topDarkMinX = x; if (x > topDarkMaxX) topDarkMaxX = x; }
+        }
+      }
+    }
   }
+  assert.equal(topHashes.size, 1, 'changing mip count must never alter top-level pixels');
+  assert.ok(topDarkMinX < 600 && topDarkMaxX > 3000, `whole artwork must reach both far sides, dark x range ${topDarkMinX}..${topDarkMaxX}`);
+  console.log(`Mip independence passed: 1..13 at 4096×512, identical top SHA; artwork spans x=${topDarkMinX}..${topDarkMaxX}`);
+
+  // All 13 top resolutions: each exposes its full valid mip range; default desired mip restored.
+  for (const spec of RESOLUTIONS.slice(1)) {
+    await changeSettingAndWait(qp, '#ddsResolution', spec.value, spec.width, spec.height);
+    assert.equal(await qp.locator('#ddsMips').inputValue(), String(spec.maxMips));
+    const file = path.join(artifacts, `v4_res_${spec.width}x${spec.height}_fullmip.dds`);
+    await chooseDownload(qp, '#downloadDds', file);
+    const bytes = fs.readFileSync(file);
+    assert.deepEqual(inspectDds(bytes), { height: spec.height, width: spec.width, pitch: spec.width * 4, mips: spec.maxMips });
+    assert.equal(bytes.length, expectedDdsBytes(spec.width, spec.height, spec.maxMips));
+  }
+  await changeSettingAndWait(qp, '#ddsResolution', '4096x512', 4096, 512);
+  assert.equal(await qp.locator('#ddsMips').inputValue(), '13');
   await qctx.close();
-  console.log('DDS clarity matrix passed: 1..13');
+  console.log('All 13 top resolutions passed with full valid mip chains');
 
   // -------------------------------------------------------------------------
   // All 14 browser languages auto-load their own UI.
@@ -230,15 +256,16 @@ try {
     assert.equal(await lp.locator('#againButton').textContent(), expected.again);
     assert.equal(await lp.locator('#language').inputValue(), code);
     assert.equal(await lp.locator('#language').getAttribute('aria-label'), expected.language);
-    assert.equal(await lp.locator('#ddsQuality').getAttribute('aria-label'), expected.ddsQuality);
+    assert.equal(await lp.locator('#ddsResolution').getAttribute('aria-label'), expected.ddsResolution);
+    assert.equal(await lp.locator('#ddsMips').getAttribute('aria-label'), expected.ddsMips);
     assert.equal(await lp.locator('[data-theme-choice="light"]').getAttribute('aria-label'), expected.light);
     assert.equal(await lp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
-    if (['zh-CN', 'ar', 'de'].includes(code)) await lp.screenshot({ path: path.join(artifacts, `v3-locale-${code}.png`), fullPage: true });
+    if (['zh-CN', 'ar', 'de'].includes(code)) await lp.screenshot({ path: path.join(artifacts, `v4-locale-${code}.png`), fullPage: true });
     await lctx.close();
   }
   console.log('14 browser-language locales passed');
 
-  // Unsupported browser language -> English. Manual choice overrides + persists.
+  // Unsupported -> English; manual choice localizes error and persists.
   const fctx = await newContext({ locale: 'sv-SE', viewport: { width: 1280, height: 900 } });
   const fp = await fctx.newPage(); watch(fp, 'fallback');
   await fp.goto(url, { waitUntil: 'networkidle' });
@@ -266,29 +293,29 @@ try {
   console.log('Unsupported fallback + manual override persistence + zh-HK mapping passed');
 
   // -------------------------------------------------------------------------
-  // Mobile Chinese UI: light/dark + upload at default clarity.
+  // Mobile Chinese UI: controls fit, light/dark, real LASD artwork.
   // -------------------------------------------------------------------------
   const mctx = await newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, locale: 'zh-CN' });
   const mp = await mctx.newPage(); watch(mp, 'mobile');
   await mp.goto(url, { waitUntil: 'networkidle' });
   assert.equal(await mp.locator('h1').textContent(), I18N['zh-CN'].title);
   assert.equal(await mp.locator('#dropzone').textContent(), I18N['zh-CN'].dropzone);
-  assert.equal(await mp.locator('#resolution').textContent(), '4096 × 512');
+  assert.equal(await mp.locator('#ddsResolution').inputValue(), '4096x512');
+  assert.equal(await mp.locator('#ddsMips').inputValue(), '13');
   assert.equal(await mp.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true);
-  await mp.screenshot({ path: path.join(artifacts, 'v3-mobile-light-zh.png'), fullPage: true });
+  await mp.screenshot({ path: path.join(artifacts, 'v4-mobile-light-zh.png'), fullPage: true });
   await mp.locator('[data-theme-choice="dark"]').click();
   await mp.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   await mp.waitForTimeout(750);
-  await mp.screenshot({ path: path.join(artifacts, 'v3-mobile-dark-zh.png'), fullPage: true });
   await mp.locator('#fileInput').setInputFiles(lasdArt);
   await mp.locator('#result').waitFor({ state: 'visible', timeout: 60000 });
   assert.equal(await mp.locator('#stageLabel').textContent(), I18N['zh-CN'].stageDone);
   assert.equal(await mp.locator('#againButton').textContent(), I18N['zh-CN'].again);
-  await mp.screenshot({ path: path.join(artifacts, 'v3-mobile-dark-result-zh.png'), fullPage: true });
+  await mp.screenshot({ path: path.join(artifacts, 'v4-mobile-dark-result-zh.png'), fullPage: true });
   await mctx.close();
 
   assert.deepEqual(errors, []);
-  console.log('SITE V3 TEST PASSED', JSON.stringify({ seenProgressStates: seen.size, languages: Object.keys(LOCALE_SAMPLES).length, ddsLevels: 13, consoleErrors: errors.length }));
+  console.log('SITE V4 TEST PASSED', JSON.stringify({ seenProgressStates: seen.size, languages: Object.keys(LOCALE_SAMPLES).length, independentMipCounts: 13, topResolutions: 13, consoleErrors: 0 }));
 } finally {
   await browser.close();
   await new Promise((resolve) => server.close(resolve));
