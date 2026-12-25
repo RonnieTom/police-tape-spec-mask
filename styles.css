@@ -87,6 +87,33 @@ button {
   pointer-events: none;
 }
 
+.language-select {
+  position: fixed;
+  top: 20px;
+  left: 22px;
+  z-index: 10;
+  max-width: 150px;
+  padding: 0 16px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.language-select:hover {
+  color: var(--ink);
+}
+
+.language-select option {
+  background: var(--bg);
+  color: var(--ink);
+}
+
 .theme-switch {
   position: fixed;
   top: 18px;
@@ -135,12 +162,51 @@ main {
 }
 
 h1 {
-  margin: 0 0 26px;
+  margin: 0 0 13px;
   color: var(--ink);
   font-size: clamp(28px, 4.2vw, 34px);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.25;
+}
+
+.quality-row {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 24px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  direction: ltr;
+}
+
+.quality-row label {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.quality-row select {
+  padding: 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.quality-row select option {
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.resolution {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .error {
@@ -262,12 +328,16 @@ h1 {
 .preview {
   margin-bottom: 22px;
   line-height: 0;
+  display: flex;
+  justify-content: center;
 }
 
 .preview img {
   display: block;
   width: 100%;
   height: auto;
+  max-height: 360px;
+  object-fit: contain;
   aspect-ratio: 8 / 1;
 }
 
@@ -307,6 +377,12 @@ h1 {
 }
 
 @media (max-width: 520px) {
+  .language-select {
+    top: 12px;
+    left: 10px;
+    max-width: 138px;
+  }
+
   .theme-switch {
     top: 10px;
     right: 10px;

@@ -35,3 +35,12 @@ for name, title, sub, symbol in [
     d.text((880 if symbol == "badge" else 840, 313), sub, font=small, fill=INK)
     im.save(OUT / name, optimize=True)
     print(name, (OUT / name).stat().st_size)
+
+# Tiny self-contained fixture for checking all DDS clarity levels quickly.
+micro = Image.new("RGBA", (512, 64), YELLOW)
+md = ImageDraw.Draw(micro)
+md.rectangle((36, 15, 112, 49), fill=INK)
+md.rectangle((156, 24, 480, 30), fill=INK)
+md.rectangle((190, 39, 442, 43), fill=INK)
+micro.save(OUT / "micro_art.png", optimize=True)
+print("micro_art.png", (OUT / "micro_art.png").stat().st_size)

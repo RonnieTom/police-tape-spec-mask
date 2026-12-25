@@ -1,18 +1,24 @@
 (() => {
   'use strict';
 
-  const MASK_WIDTH = 2048;
-  const MASK_HEIGHT = 256;
+  const MESSAGES = window.SPEC_MASK_TRANSLATIONS;
   const MAX_FILE_BYTES = 20 * 1024 * 1024;
   const MAX_PIXELS = 20_000_000;
+  const MAX_MASK_WIDTH = 4096;
+  const MAX_MASK_HEIGHT = 512;
   const LUMA_FILM = 0.2126 + 0.7152 * (216 / 255);
   const LUMA_INK = 0.2126 * (35 / 255) + 0.7152 * (31 / 255) + 0.0722 * (32 / 255);
   const SUPPORTED = new Set(['image/png', 'image/jpeg', 'image/webp']);
   const THEME_KEY = 'spec-mask-theme';
-  const noiseCache = new Map();
+  const LANGUAGE_KEY = 'spec-mask-language';
+  const DEFAULT_LANGUAGE = 'en';
 
   const byId = (id) => document.getElementById(id);
   const ui = {
+    language: byId('language'),
+    quality: byId('ddsQuality'),
+    resolution: byId('resolution'),
+    themeSwitch: document.querySelector('.theme-switch'),
     input: byId('fileInput'),
     dropzone: byId('dropzone'),
     error: byId('errorBox'),
@@ -33,9 +39,93 @@
   };
 
   // ---------------------------------------------------------------------------
+  // Language: automatic browser detection, English fallback, manual override
+  // ---------------------------------------------------------------------------
+  let language = DEFAULT_LANGUAGE;
+  let strings = MESSAGES[DEFAULT_LANGUAGE];
+  let errorState = null;
+
+  function t(key, vars = {}) {
+    const value = strings[key] ?? MESSAGES[DEFAULT_LANGUAGE][key] ?? key;
+    return String(value).replace(/\{(\w+)\}/g, (match, name) => (
+      Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+    ));
+  }
+
+  function normalizeTag(tag) {
+    return String(tag || '').trim().replace(/_/g, '-').toLowerCase();
+  }
+
+  function matchLanguage(tag) {
+    const normalized = normalizeTag(tag);
+    if (!normalized) return null;
+    const exact = Object.keys(MESSAGES).find((code) => code.toLowerCase() === normalized);
+    if (exact) return exact;
+    const base = normalized.split('-')[0];
+    if (base === 'zh') {
+      return /(hant|tw|hk|mo)/.test(normalized) ? 'zh-TW' : 'zh-CN';
+    }
+    return Object.prototype.hasOwnProperty.call(MESSAGES, base) ? base : null;
+  }
+
+  function detectBrowserLanguage() {
+    const candidates = Array.isArray(navigator.languages) && navigator.languages.length
+      ? navigator.languages
+      : [navigator.language];
+    for (const candidate of candidates) {
+      const supported = matchLanguage(candidate);
+      if (supported) return supported;
+    }
+    return DEFAULT_LANGUAGE;
+  }
+
+  function initialLanguage() {
+    try {
+      const saved = localStorage.getItem(LANGUAGE_KEY);
+      if (saved && Object.prototype.hasOwnProperty.call(MESSAGES, saved)) return saved;
+    } catch (_) {}
+    return detectBrowserLanguage();
+  }
+
+  function applyLanguage(next, persist = false) {
+    if (!Object.prototype.hasOwnProperty.call(MESSAGES, next)) next = DEFAULT_LANGUAGE;
+    language = next;
+    strings = MESSAGES[language];
+    document.documentElement.lang = language;
+    document.documentElement.dir = strings.dir || 'ltr';
+    ui.language.value = language;
+    if (persist) {
+      try {
+        localStorage.setItem(LANGUAGE_KEY, language);
+      } catch (_) {}
+    }
+    ui.language.setAttribute('aria-label', t('language'));
+    ui.quality.setAttribute('aria-label', t('ddsQuality'));
+    ui.themeSwitch.setAttribute('aria-label', t('theme'));
+    for (const button of themeButtons) {
+      const choice = button.dataset.themeChoice === 'light' ? 'light' : 'dark';
+      button.setAttribute('aria-label', t(choice));
+      button.title = t(choice);
+    }
+    document.title = t('title');
+    for (const element of document.querySelectorAll('[data-i18n]')) {
+      element.textContent = t(element.dataset.i18n);
+    }
+    ui.working.setAttribute('aria-label', t('progress'));
+    ui.track.setAttribute('aria-label', t('progress'));
+    ui.result.setAttribute('aria-label', t('result'));
+    renderProgress();
+    if (errorState && !ui.error.hidden) ui.error.textContent = t(errorState.key, errorState.vars);
+    ui.preview.alt = ui.result.hidden ? '' : t('previewAlt');
+  }
+
+  ui.language.addEventListener('change', () => applyLanguage(ui.language.value, true));
+
+  // ---------------------------------------------------------------------------
   // Theme: sun / moon switch + top-right-to-bottom-left circular reveal
   // ---------------------------------------------------------------------------
   const themeButtons = Array.from(document.querySelectorAll('[data-theme-choice]'));
+  let activeTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   let themeSwitching = false;
 
   function updateThemeButtons(theme) {
@@ -45,6 +135,7 @@
   }
 
   function commitTheme(theme) {
+    activeTheme = theme;
     document.documentElement.dataset.theme = theme;
     updateThemeButtons(theme);
     try {
@@ -57,7 +148,6 @@
   }
 
   function fallbackWash(theme, apply) {
-    // Browsers without View Transitions still get the same directional sweep.
     const overlay = document.createElement('div');
     overlay.className = 'theme-fallback';
     overlay.style.background = theme === 'dark' ? '#000000' : '#ffffff';
@@ -78,8 +168,7 @@
 
   function chooseTheme(theme) {
     if (theme !== 'light' && theme !== 'dark') return;
-    const root = document.documentElement;
-    if (root.dataset.theme === theme || themeSwitching) return;
+    if (document.documentElement.dataset.theme === theme || themeSwitching) return;
     const apply = () => commitTheme(theme);
     if (reducedMotion()) {
       apply();
@@ -126,10 +215,36 @@
     }
   }
 
-  updateThemeButtons(document.documentElement.dataset.theme);
   for (const button of themeButtons) {
     button.addEventListener('click', () => chooseTheme(button.dataset.themeChoice));
   }
+
+  // ---------------------------------------------------------------------------
+  // DDS clarity 1..13
+  // Level N has top resolution 2^(N-1) x max(1, 2^(N-4)) and exactly N mips.
+  // 13 = 4096x512 master (13 mips); 12 = 2048x256 (12 mips); 1 = 1x1 (1 mip).
+  // ---------------------------------------------------------------------------
+  function qualitySpec(value) {
+    let quality = Number.parseInt(value, 10);
+    if (!Number.isFinite(quality)) quality = 13;
+    quality = Math.max(1, Math.min(13, quality));
+    return {
+      quality,
+      width: 2 ** (quality - 1),
+      height: Math.max(1, 2 ** (quality - 4)),
+      mipCount: quality,
+    };
+  }
+
+  function updateQualityReadout() {
+    const spec = qualitySpec(ui.quality.value);
+    ui.resolution.textContent = `${spec.width} × ${spec.height}`;
+  }
+
+  ui.quality.addEventListener('change', () => {
+    updateQualityReadout();
+    if (currentFile) startJob();
+  });
 
   // ---------------------------------------------------------------------------
   // Small helpers
@@ -153,12 +268,25 @@
     return `${bytes} B`;
   }
 
+  function localError(key, vars = {}) {
+    const error = new Error(key);
+    error.i18nKey = key;
+    error.i18nVars = vars;
+    return error;
+  }
+
+  function cancelled() {
+    const error = new Error('cancelled');
+    error.cancelled = true;
+    return error;
+  }
+
   function validateFile(file) {
     const extOk = /\.(png|jpe?g|webp)$/i.test(file.name);
-    if (!SUPPORTED.has(file.type) && !extOk) return '只支持 PNG、JPG 或 WebP 图稿。';
-    if (file.size === 0) return '这个文件是空的，请换一张图稿。';
-    if (file.size > MAX_FILE_BYTES) return `图稿太大（${formatBytes(file.size)}），最大支持 20 MB。`;
-    return '';
+    if (!SUPPORTED.has(file.type) && !extOk) return { key: 'errorUnsupported' };
+    if (file.size === 0) return { key: 'errorEmpty' };
+    if (file.size > MAX_FILE_BYTES) return { key: 'errorTooLarge', vars: { size: formatBytes(file.size) } };
+    return null;
   }
 
   function outputBaseName(file) {
@@ -168,65 +296,70 @@
     return base || 'artwork';
   }
 
-  function cancelled() {
-    const error = new Error('已取消');
-    error.cancelled = true;
-    return error;
-  }
-
   // ---------------------------------------------------------------------------
   // Upload / progress state
   // ---------------------------------------------------------------------------
   let currentFile = null;
   let currentJob = 0;
   let objectUrls = [];
+  let lastProgress = { value: 0, key: 'stageRead', vars: {} };
 
-  function setProgress(value, label) {
-    const percent = Math.max(0, Math.min(100, Math.round(value)));
+  function renderProgress() {
+    const percent = Math.max(0, Math.min(100, Math.round(lastProgress.value)));
     ui.fill.style.width = `${percent}%`;
     ui.percent.textContent = `${percent}%`;
     ui.track.setAttribute('aria-valuenow', String(percent));
-    if (label) ui.stage.textContent = label;
+    ui.stage.textContent = t(lastProgress.key, lastProgress.vars);
+  }
+
+  function setProgress(value, key, vars = {}) {
+    lastProgress = { value, key, vars };
+    renderProgress();
   }
 
   function clearResults() {
     for (const url of objectUrls) URL.revokeObjectURL(url);
     objectUrls = [];
     ui.preview.removeAttribute('src');
+    ui.preview.style.aspectRatio = '';
+    ui.preview.alt = '';
     ui.downloadDds.removeAttribute('href');
     ui.downloadPng.removeAttribute('href');
   }
 
-  function showError(message) {
-    ui.error.textContent = message;
+  function showError(key, vars = {}) {
+    errorState = { key, vars };
+    ui.error.textContent = t(key, vars);
     ui.error.hidden = false;
   }
 
   function resetBoard() {
     currentJob += 1;
     currentFile = null;
+    errorState = null;
     clearResults();
     ui.input.value = '';
     ui.error.hidden = true;
     ui.dropzone.hidden = false;
     ui.dropzone.classList.remove('is-dragging');
     ui.working.hidden = true;
-    ui.progressBlock.hidden = false;
     ui.result.hidden = true;
-    setProgress(0, '准备中…');
+    setProgress(0, 'stageRead');
   }
 
   function startJob() {
     if (!currentFile) return;
     const token = ++currentJob;
     clearResults();
+    errorState = null;
     ui.error.hidden = true;
     ui.result.hidden = true;
     ui.working.hidden = false;
     ui.progressBlock.hidden = false;
-    setProgress(0, '读取图稿…');
+    setProgress(0, 'stageRead');
     const file = currentFile;
-    runConversion(file, token)
+    const quality = qualitySpec(ui.quality.value);
+    runConversion(file, quality, token)
       .then((result) => {
         if (token !== currentJob) return;
         showResult(result);
@@ -234,8 +367,8 @@
       .catch((error) => {
         if (error && error.cancelled) return;
         if (token !== currentJob) return;
-        setProgress(0, '转换失败');
-        showError((error && error.message) || '转换时发生错误，请换一张 PNG 图稿重试。');
+        setProgress(0, 'stageFailed');
+        showError((error && error.i18nKey) || 'errorGeneric', (error && error.i18nVars) || {});
       });
   }
 
@@ -243,6 +376,7 @@
     if (!file) return;
     currentJob += 1;
     currentFile = null;
+    errorState = null;
     clearResults();
     ui.error.hidden = true;
     ui.result.hidden = true;
@@ -252,8 +386,7 @@
     const issue = validateFile(file);
     if (issue) {
       ui.dropzone.hidden = false;
-      ui.working.hidden = true;
-      showError(issue);
+      showError(issue.key, issue.vars);
       return;
     }
 
@@ -303,10 +436,10 @@
       const reader = new FileReader();
       reader.onprogress = (event) => {
         if (token === currentJob && event.lengthComputable && event.total > 0) {
-          setProgress(3 + (event.loaded / event.total) * 11, '读取图稿…');
+          setProgress(3 + (event.loaded / event.total) * 11, 'stageRead');
         }
       };
-      reader.onerror = () => reject(new Error('读取文件失败，请重试。'));
+      reader.onerror = () => reject(localError('errorRead'));
       reader.onabort = () => reject(cancelled());
       reader.onload = () => resolve(reader.result);
       reader.readAsArrayBuffer(file);
@@ -333,7 +466,7 @@
       return { source: image, width: image.naturalWidth, height: image.naturalHeight, close: () => URL.revokeObjectURL(url) };
     } catch (_) {
       URL.revokeObjectURL(url);
-      throw new Error('无法解码这张图稿，请确认它是有效的 PNG、JPG 或 WebP 文件。');
+      throw localError('errorDecode');
     }
   }
 
@@ -341,48 +474,71 @@
     return new Promise((resolve, reject) => {
       canvas.toBlob((blob) => {
         if (blob) resolve(blob);
-        else reject(new Error('PNG 编码失败，请重试。'));
+        else reject(localError('errorEncode'));
       }, type);
     });
   }
 
   // ---------------------------------------------------------------------------
-  // Noise plates: film field in R, ink field in G. Both are 2048x256 RGBA.
+  // Master 4096x512 noise plate: R = film gloss field, G = ink gloss field.
+  // Lower clarity levels sample the master field at their own dimensions.
   // ---------------------------------------------------------------------------
+  let noisePromise = null;
+
   function loadNoise() {
-    if (noiseCache.has('noise')) return noiseCache.get('noise');
-    const promise = (async () => {
+    if (noisePromise) return noisePromise;
+    noisePromise = (async () => {
       const image = new Image();
       image.src = new URL('./assets/noise.png', document.baseURI).href;
       await image.decode();
       const canvas = document.createElement('canvas');
-      canvas.width = MASK_WIDTH;
-      canvas.height = MASK_HEIGHT;
+      canvas.width = MAX_MASK_WIDTH;
+      canvas.height = MAX_MASK_HEIGHT;
       const context = canvas.getContext('2d', { willReadFrequently: true, alpha: false });
       context.drawImage(image, 0, 0);
-      return context.getImageData(0, 0, MASK_WIDTH, MASK_HEIGHT).data;
+      return {
+        image,
+        data: context.getImageData(0, 0, MAX_MASK_WIDTH, MAX_MASK_HEIGHT).data,
+        scaled: new Map(),
+      };
     })();
-    noiseCache.set('noise', promise);
-    promise.catch(() => noiseCache.delete('noise'));
-    return promise;
+    noisePromise.catch(() => {
+      noisePromise = null;
+    });
+    return noisePromise;
   }
 
-  function preloadNoise() {
-    loadNoise().catch(() => {});
+  async function noiseAt(width, height) {
+    const master = await loadNoise();
+    if (width === MAX_MASK_WIDTH && height === MAX_MASK_HEIGHT) return master.data;
+    const key = `${width}x${height}`;
+    if (!master.scaled.has(key)) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d', { willReadFrequently: true, alpha: false });
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(master.image, 0, 0, MAX_MASK_WIDTH, MAX_MASK_HEIGHT, 0, 0, width, height);
+      master.scaled.set(key, context.getImageData(0, 0, width, height).data);
+    }
+    return master.scaled.get(key);
   }
 
   // ---------------------------------------------------------------------------
   // Conversion: sRGB artwork -> ink coverage c -> film/ink gloss mix
   // ---------------------------------------------------------------------------
-  async function runConversion(file, token) {
+  async function runConversion(file, quality, token) {
     const ensureCurrent = () => {
       if (token !== currentJob) throw cancelled();
     };
+    const width = quality.width;
+    const height = quality.height;
 
-    setProgress(1, '读取图稿…');
+    setProgress(1, 'stageRead');
     const buffer = await readFile(file, token);
     ensureCurrent();
-    setProgress(15, '读取图稿…');
+    setProgress(15, 'stageRead');
     await nextFrame();
 
     const blob = new Blob([buffer], { type: file.type || 'image/png' });
@@ -392,18 +548,17 @@
     const sh = decoded.height;
     if (!sw || !sh) {
       decoded.close();
-      throw new Error('无法读取图稿尺寸。');
+      throw localError('errorDimensions');
     }
     if (sw * sh > MAX_PIXELS) {
       decoded.close();
-      throw new Error(`图稿分辨率太大（${sw} × ${sh}），请先缩到 2000 万像素以内。`);
+      throw localError('errorTooManyPixels', { width: sw, height: sh });
     }
 
     try {
-      setProgress(17, '分析图稿…');
+      setProgress(17, 'stageAnalyze');
       await nextFrame();
 
-      // Read the source at native resolution. Transparent pixels count as bare yellow film.
       const sourceCanvas = document.createElement('canvas');
       sourceCanvas.width = sw;
       sourceCanvas.height = sh;
@@ -431,13 +586,12 @@
           }
         }
         ensureCurrent();
-        setProgress(17 + 38 * (yEnd / sh), '分析图稿…');
+        setProgress(17 + 38 * (yEnd / sh), 'stageAnalyze');
         await nextFrame();
       }
       ensureCurrent();
 
-      // Resample the anti-aliased coverage mask (not the color) to the GTA mask size.
-      setProgress(56, '分析图稿…');
+      setProgress(56, 'stageAnalyze');
       await nextFrame();
       const gray = sourceContext.createImageData(sw, sh);
       const grayPixels = gray.data;
@@ -449,31 +603,32 @@
         grayPixels[p + 3] = 255;
       }
       sourceContext.putImageData(gray, 0, 0);
+
       const targetCanvas = document.createElement('canvas');
-      targetCanvas.width = MASK_WIDTH;
-      targetCanvas.height = MASK_HEIGHT;
+      targetCanvas.width = width;
+      targetCanvas.height = height;
       const targetContext = targetCanvas.getContext('2d', { willReadFrequently: true, alpha: false });
       targetContext.imageSmoothingEnabled = true;
       targetContext.imageSmoothingQuality = 'high';
       targetContext.fillStyle = '#000';
-      targetContext.fillRect(0, 0, MASK_WIDTH, MASK_HEIGHT);
-      targetContext.drawImage(sourceCanvas, 0, 0, sw, sh, 0, 0, MASK_WIDTH, MASK_HEIGHT);
-      const scaled = targetContext.getImageData(0, 0, MASK_WIDTH, MASK_HEIGHT).data;
+      targetContext.fillRect(0, 0, width, height);
+      targetContext.drawImage(sourceCanvas, 0, 0, sw, sh, 0, 0, width, height);
+      const scaled = targetContext.getImageData(0, 0, width, height).data;
 
-      setProgress(58, '生成遮罩…');
-      const noise = await loadNoise();
+      setProgress(58, 'stageGenerate');
+      const noise = await noiseAt(width, height);
       ensureCurrent();
-      setProgress(61, '生成遮罩…');
+      setProgress(61, 'stageGenerate');
       await nextFrame();
 
-      const output = targetContext.createImageData(MASK_WIDTH, MASK_HEIGHT);
+      const output = targetContext.createImageData(width, height);
       const outPixels = output.data;
-      const blendRowStep = 16;
-      for (let y0 = 0; y0 < MASK_HEIGHT; y0 += blendRowStep) {
-        const yEnd = Math.min(MASK_HEIGHT, y0 + blendRowStep);
+      const blendRowStep = Math.max(1, Math.ceil(height / 16));
+      for (let y0 = 0; y0 < height; y0 += blendRowStep) {
+        const yEnd = Math.min(height, y0 + blendRowStep);
         for (let y = y0; y < yEnd; y += 1) {
-          const row = y * MASK_WIDTH;
-          for (let x = 0; x < MASK_WIDTH; x += 1) {
+          const row = y * width;
+          for (let x = 0; x < width; x += 1) {
             const i = row + x;
             const j = i * 4;
             const c = scaled[j] / 255;
@@ -487,28 +642,27 @@
           }
         }
         ensureCurrent();
-        setProgress(61 + 25 * (yEnd / MASK_HEIGHT), '生成遮罩…');
+        setProgress(61 + 25 * (yEnd / height), 'stageGenerate');
         await nextFrame();
       }
       targetContext.putImageData(output, 0, 0);
 
-      setProgress(87, '生成遮罩…');
+      setProgress(87, 'stageGenerate');
       await nextFrame();
       const pngBlob = await canvasToBlob(targetCanvas, 'image/png');
       ensureCurrent();
-      setProgress(93, '打包贴图…');
+      setProgress(93, 'stagePack');
       await nextFrame();
-      const dds = await buildDds(output.data, token, ensureCurrent);
+      const dds = await buildDds(output.data, width, height, quality.mipCount, ensureCurrent);
       ensureCurrent();
 
-      const base = outputBaseName(file);
-      setProgress(100, '完成');
+      setProgress(100, 'stageDone');
       return {
-        base,
+        base: outputBaseName(file),
         pngBlob,
         ddsBytes: dds,
-        width: MASK_WIDTH,
-        height: MASK_HEIGHT,
+        width,
+        height,
         mipCount: dds.mipCount,
       };
     } finally {
@@ -518,12 +672,12 @@
 
   // ---------------------------------------------------------------------------
   // Minimal uncompressed A8R8G8B8 DDS writer with a full box-filtered mip chain.
-  // The top mip is the exact grayscale output canvas.
+  // The top mip is the exact grayscale output canvas for the selected clarity.
   // ---------------------------------------------------------------------------
-  async function buildDds(rgba, token, ensureCurrent) {
+  async function buildDds(rgba, baseWidth, baseHeight, expectedMips, ensureCurrent) {
     const levels = [];
-    let width = MASK_WIDTH;
-    let height = MASK_HEIGHT;
+    let width = baseWidth;
+    let height = baseHeight;
     let gray = new Uint8Array(width * height);
     for (let i = 0; i < gray.length; i += 1) gray[i] = rgba[i * 4];
     levels.push({ width, height, gray });
@@ -556,21 +710,24 @@
       height = nextHeight;
       levels.push({ width, height, gray });
       ensureCurrent();
-      setProgress(93 + 5 * (levels.length / 12), '打包贴图…');
+      setProgress(93 + 5 * (levels.length / expectedMips), 'stagePack');
       await nextFrame();
     }
     ensureCurrent();
+    if (levels.length !== expectedMips) {
+      throw localError('errorGeneric');
+    }
 
     const payloadSize = levels.reduce((sum, level) => sum + level.width * level.height * 4, 0);
     const bytes = new Uint8Array(128 + payloadSize);
     const view = new DataView(bytes.buffer);
     const write = (offset, value) => view.setUint32(offset, value, true);
-    bytes[0] = 0x44; bytes[1] = 0x44; bytes[2] = 0x53; bytes[3] = 0x20; // DDS␠
+    bytes[0] = 0x44; bytes[1] = 0x44; bytes[2] = 0x53; bytes[3] = 0x20;
     write(4, 124);
     write(8, 0x1 | 0x2 | 0x4 | 0x8 | 0x1000 | 0x20000);
-    write(12, MASK_HEIGHT);
-    write(16, MASK_WIDTH);
-    write(20, MASK_WIDTH * 4);
+    write(12, baseHeight);
+    write(16, baseWidth);
+    write(20, baseWidth * 4);
     write(24, 0);
     write(28, levels.length);
     write(76, 32);
@@ -586,10 +743,10 @@
     for (const level of levels) {
       for (let i = 0; i < level.gray.length; i += 1) {
         const value = level.gray[i];
-        bytes[offset] = value;       // B
-        bytes[offset + 1] = value;   // G
-        bytes[offset + 2] = value;   // R
-        bytes[offset + 3] = 255;     // A
+        bytes[offset] = value;
+        bytes[offset + 1] = value;
+        bytes[offset + 2] = value;
+        bytes[offset + 3] = 255;
         offset += 4;
       }
     }
@@ -597,7 +754,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Result panel + downloads
+  // Result + downloads
   // ---------------------------------------------------------------------------
   function showResult(result) {
     clearResults();
@@ -609,7 +766,8 @@
     const pngName = `${result.base}_spec.png`;
     const ddsName = `${result.base}_spec.dds`;
     ui.preview.src = pngUrl;
-    ui.preview.alt = `${ddsName} 高光遮罩预览`;
+    ui.preview.alt = t('previewAlt');
+    ui.preview.style.aspectRatio = `${result.width} / ${result.height}`;
     ui.downloadPng.href = pngUrl;
     ui.downloadPng.download = pngName;
     ui.downloadDds.href = ddsUrl;
@@ -618,11 +776,15 @@
     ui.working.hidden = true;
     ui.progressBlock.hidden = true;
     ui.result.hidden = false;
-    setProgress(100, '完成');
+    setProgress(100, 'stageDone');
     ui.result.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
   }
 
+  updateQualityReadout();
+  applyLanguage(initialLanguage());
   resetBoard();
-  if (document.readyState === 'complete') preloadNoise();
-  else window.addEventListener('load', preloadNoise, { once: true });
+  // Apply the detected language once more so reset's default stage label is localized.
+  applyLanguage(language);
+  if (document.readyState === 'complete') loadNoise().catch(() => {});
+  else window.addEventListener('load', () => loadNoise().catch(() => {}), { once: true });
 })();
