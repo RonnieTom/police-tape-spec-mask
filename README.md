@@ -9,8 +9,17 @@
 
 - 纯黑 `#000000`、纯白 `#ffffff`、中性灰；没有彩色强调、卡片底色或装饰性边框。
 - 右上角太阳／月亮图标切换浅色／深色。Chromium 用 View Transitions 从右上向左下做圆形揭幕；其他浏览器同方向降级，`prefers-reduced-motion` 时直接切换。
-- 左上角是原生语言名称下拉。页面只保留标题、`DDS` 顶层尺寸下拉、`MIP` 级数下拉、上传框、进度、预览与下载，不需要其他介绍或页脚。
+- 页面标题左侧展示 **RT Development** 标志（桌面112px／移动84px）。左上角是原生语言名称下拉；页面只保留标志、标题、`DDS` 顶层尺寸下拉、`MIP` 级数下拉、上传框、进度、预览与下载，不需要其他介绍或页脚。
 - 没有贴图品牌、版本或种子选择；所有图稿使用同一公式、同一固定噪声场。
+
+## 标志
+
+标志来源为用户提供的 GitHub 头像原图：<https://avatars.githubusercontent.com/u/284389640?s=400&u=d6a318955c2535b91b563ae7a3d6554befe94a8f&v=4>。原图已下载并自托管在 `assets/logo.png`（400×400 RGBA，SHA-256 `565563f2fd63643ad6ec365c0ac25b76b356c7636cc9834358e84b79a0d5c415`），页面不会再请求 GitHub。
+
+- `assets/logo-mark.png`：只去掉原图透明外缘、补成正方形透明画布（323×323）用于页面展示；不修改原标志的颜色、文字或造型。
+- 展示保留用户标志原有的白色、浅灰与薄荷绿渐变；这是全站唯一保留的彩色品牌元素，其余界面仍是纯黑白中性灰。标志放在纯黑圆角底板上，使白色部分在浅色主题也清楚可读；深色主题下底板与背景融为一体。
+- `assets/favicon.png`：128×128 纯黑底板缩小后合成的浏览器图标，让白色标志在浅色标签页也看得清。
+- `tools/make_logo_assets.py` 可从原始 `assets/logo.png` 重新生成裁边标志与 favicon。
 
 ## 多语言
 
@@ -88,7 +97,8 @@ npm test
 
 `tests/site.test.mjs` 使用 `playwright-core` 驱动本机 Chrome（不在默认路径时设置 `CHROME_PATH`），测试自有临时服务器与 `tests/fixtures/` 合成图稿：
 
-1. 英文默认页：仅标题、独立DDS尺寸与MIP选项、上传框；纯白背景纯黑字；无版本选择或多余文案。
+1. 英文默认页：本地品牌标志、标题、独立DDS尺寸与MIP选项、上传框；纯白背景纯黑字；无版本选择或多余文案。
+   - 验证 RT Development 标志来自本地 `assets/logo-mark.png`、实际加载并显示为112×112纯黑底板、favicon为128×128；其余功能回归通过。
 2. 深色切换：纯黑背景纯白字，确实调用 View Transition、动画运行并结束、主题持久化，遮罩转换结果不变。
 3. 真实4096×512合成图上传：多阶段真实进度，默认4096×512、13级mip、11,184,956字节；PNG尺寸4096×512；下载文件名、DDS掩码与灰度alpha验证。
 4. **mip独立验证**：固定顶层4096×512逐选MIP 1–13，确认顶层尺寸、PNG尺寸、DDS头宽高始终4096×512，顶层SHA-256全部相同；只改变mips头字段与文件大小（MIP1为8,388,736字节，MIP13为11,184,956字节）。另验证2048×256可分别选12级与7级、1×1只可选1级；切回4096×512后原目标MIP恢复。
@@ -103,6 +113,7 @@ npm test
 ```powershell
 python tools/make_noise_assets.py   # assets/noise.png（NumPy、Pillow）
 python tools/make_test_fixtures.py  # tests/fixtures/*
+python tools/make_logo_assets.py    # assets/logo-mark.png、assets/favicon.png
 ```
 
 ## 文件
@@ -114,7 +125,10 @@ python tools/make_test_fixtures.py  # tests/fixtures/*
 | `translations.js` | 14种语言共30余个界面/错误/可访问字符串 |
 | `app.js` | 浏览器语言检测与回退、主题、像素转换、可变分辨率与完整mip输出、下载 |
 | `assets/noise.png` | 唯一4096×512固定噪声母版 |
-| `tools/` | 噪声板、测试图生成脚本 |
+| `assets/logo.png` | 用户原标志（400×400透明PNG，自托管） |
+| `assets/logo-mark.png` | 去透明外缘的323×323展示标志 |
+| `assets/favicon.png` | 带纯黑底板的128×128标志favicon |
+| `tools/` | 噪声板、标志派生、测试图生成脚本 |
 | `tests/site.test.mjs` | 自动化端到端验证 |
 | `.nojekyll` | GitHub Pages 静态发布 |
 
