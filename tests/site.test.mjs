@@ -50,10 +50,20 @@ page.on('console', (message) => { if (message.type() === 'error') errors.push(`c
 
 try {
   await page.goto(url, { waitUntil: 'networkidle' });
-  assert.equal(await page.title(), '高光遮罩生成器 · Spec Mask');
+  assert.equal(await page.title(), '高光遮罩生成器');
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
   assert.equal(await page.locator('[data-theme-choice="light"]').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('#dropzone').isVisible(), true);
+  assert.equal(await page.locator('#dropzone').textContent(), '点击或拖入图稿');
+  assert.equal(await page.locator('#preset').count(), 0, 'no texture-version selector');
+  const minimalText = await page.locator('body').innerText();
+  for (const forbidden of ['贴图版本', 'LAPD', 'LASD', '配方', '仅在', '本地浏览器', 'GitHub', 'normal_spec', 'mipmap', '说明']) {
+    assert.equal(minimalText.includes(forbidden), false, `unnecessary visible copy: ${forbidden}`);
+  }
+  assert.deepEqual(await page.evaluate(() => ({
+    bg: getComputedStyle(document.body).backgroundColor,
+    ink: getComputedStyle(document.body).color,
+  })), { bg: 'rgb(255, 255, 255)', ink: 'rgb(0, 0, 0)' });
   await page.screenshot({ path: path.join(artifacts, '01-light-desktop.png'), fullPage: true });
 
   // View Transitions API is used for the top-right -> bottom-left circular reveal.
@@ -74,6 +84,10 @@ try {
   assert.ok(during.animations >= 1, 'theme reveal animation should be running');
   assert.equal(during.stored, 'dark');
   assert.equal(during.darkPressed, 'true');
+  assert.deepEqual(await page.evaluate(() => ({
+    bg: getComputedStyle(document.body).backgroundColor,
+    ink: getComputedStyle(document.body).color,
+  })), { bg: 'rgb(0, 0, 0)', ink: 'rgb(255, 255, 255)' });
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(artifacts, '02a-theme-reveal-mid.png'), fullPage: false });
   await page.waitForTimeout(650);
@@ -82,26 +96,29 @@ try {
   assert.ok(afterReveal.every((animation) => animation.endTime <= 620), 'reveal duration should stay short');
   await page.screenshot({ path: path.join(artifacts, '02-dark-desktop.png'), fullPage: true });
 
-  // Real LAPD artwork: local file -> progress -> PNG/DDS downloads.
+  // Upload a real artwork: progress -> preview -> PNG/DDS downloads.
   const seen = new Set();
   await page.locator('#fileInput').setInputFiles(lapdArt);
-  await page.waitForFunction(() => !document.querySelector('#progressBlock').hidden);
+  await page.waitForFunction(() => !document.querySelector('#working').hidden);
   const deadline = Date.now() + 20000;
+  let progressShot = false;
   while (Date.now() < deadline && await page.locator('#result').evaluate((el) => el.hidden)) {
     const state = await page.evaluate(() => ({ p: document.querySelector('#progressPercent').textContent, s: document.querySelector('#stageLabel').textContent }));
     seen.add(`${state.p} ${state.s}`);
+    if (!progressShot && Number.parseInt(state.p, 10) >= 25) {
+      progressShot = true;
+      await page.screenshot({ path: path.join(artifacts, '03a-dark-progress.png'), fullPage: true });
+    }
     await page.waitForTimeout(15);
   }
   await page.locator('#result').waitFor({ state: 'visible', timeout: 20000 });
-  assert.equal(await page.locator('#progressPercent').textContent(), '100%');
-  assert.equal(await page.locator('#stageLabel').textContent(), '转换完成');
+  assert.equal(progressShot, true, 'progress state should be observable');
+  assert.equal(await page.locator('#working').isVisible(), false);
   assert.ok(seen.size >= 4, `should expose intermediate progress, saw ${JSON.stringify([...seen])}`);
-  assert.match(await page.locator('#fileFacts').textContent(), /4096 × 512 px · .* LAPD 配方/);
-  assert.match(await page.locator('#resultFacts').textContent(), /lapd_art_spec\.dds/i);
-  assert.match(await page.locator('#resultFacts').textContent(), /12 级 mipmap.*LAPD 配方.*alpha 255/i);
+  assert.equal(await page.locator('#resultName').textContent(), 'lapd_art_spec.dds');
   assert.equal(await page.locator('#resultPreview').evaluate((img) => img.complete && img.naturalWidth), 2048);
   await page.screenshot({ path: path.join(artifacts, '03-dark-result-lapd.png'), fullPage: true });
-  console.log('LAPD progress samples:', [...seen]);
+  console.log('progress samples:', [...seen]);
 
   let transfer = page.waitForEvent('download');
   await page.locator('#downloadDds').click();
@@ -114,14 +131,13 @@ try {
   assert.match(download.suggestedFilename(), /_spec\.png$/);
   await download.saveAs(path.join(artifacts, 'lapd_site_spec.png'));
 
-  // LASD filename automatically selects the LASD recipe; output becomes LASD-specific.
+  // Any second artwork uses the same single conversion path; no version UI.
   await page.locator('#fileInput').setInputFiles(lasdArt);
   await page.waitForFunction(() => {
     const r = document.querySelector('#result');
-    return !r.hidden && /LASD/.test(document.querySelector('#fileFacts').textContent);
+    return !r.hidden && document.querySelector('#resultName').textContent === 'lasd_art_spec.dds';
   }, null, { timeout: 20000 });
-  assert.equal(await page.locator('#preset').inputValue(), 'lasd');
-  assert.match(await page.locator('#resultFacts').textContent(), /lasd_art_spec\.dds.*LASD 配方/i);
+  assert.equal(await page.locator('#preset').count(), 0);
   transfer = page.waitForEvent('download');
   await page.locator('#downloadDds').click();
   download = await transfer;
@@ -130,10 +146,6 @@ try {
   await page.locator('#downloadPng').click();
   download = await transfer;
   await download.saveAs(path.join(artifacts, 'lasd_site_spec.png'));
-
-  // Manual recipe change re-runs from the held file.
-  await page.locator('#preset').selectOption('lapd');
-  await page.waitForFunction(() => !document.querySelector('#result').hidden && /LAPD 配方/.test(document.querySelector('#resultFacts').textContent), null, { timeout: 20000 });
 
   // File validation + reset.
   const bad = path.join(artifacts, 'not-an-artwork.txt');
@@ -144,10 +156,10 @@ try {
   assert.equal(await page.locator('#dropzone').isVisible(), true);
   await page.locator('#fileInput').setInputFiles(lapdArt);
   await page.locator('#result').waitFor({ state: 'visible', timeout: 20000 });
-  await page.locator('#resetButton').click();
+  await page.locator('#againButton').click();
   assert.equal(await page.locator('#dropzone').isVisible(), true);
   assert.equal(await page.locator('#result').isVisible(), false);
-  assert.equal(await page.locator('#fileStrip').isVisible(), false);
+  assert.equal(await page.locator('#working').isVisible(), false);
 
   // Light mobile layout and persisted theme behavior.
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, colorScheme: 'light' });

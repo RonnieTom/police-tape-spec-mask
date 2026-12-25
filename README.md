@@ -1,23 +1,19 @@
-# SPEC / MASK
+# 高光遮罩生成器
 
-一个很小的浏览器端 GTA V 高光遮罩生成器：上传 LAPD / LASD 警戒带图稿，在本机生成 `normal_spec.sps` 使用的高光强度贴图。
+极简浏览器工具：上传警戒带图稿，在本机生成 GTA V `normal_spec.sps` 使用的高光遮罩贴图。
 
-**线上地址：** <https://ronnietom.github.io/police-tape-spec-mask/>
+**线上地址：** <https://ronnietom.github.io/police-tape-spec-mask/>  
+**仓库：** <https://github.com/RonnieTom/police-tape-spec-mask>
 
-## 功能
+## 界面
 
-- 点击选择或拖入 PNG / JPG / WebP 图稿，最大 20 MB、2000 万像素。
-- 固定输出 **2048 × 256**，RGB 等灰度、alpha 255、不透明。
-- 可按文件名自动选择 LAPD / LASD 光泽方案，也可在右上角下拉框手动切换。
-- 转换阶段显示真实的读取、像素分析、混合、编码进度。
-- 下载 `.dds`（A8R8G8B8，无压缩，12 级 mipmap）或 `.png`（直接预览 / 再导入）。
-- 文件只在浏览器内通过 Canvas / Blob 处理，没有上传接口、后端或统计脚本。
-- 浅色 / 深色两套主题，右上角太阳、月亮图标按钮。Chromium 使用 View Transitions 从右上角向左下方做圆形揭幕动画；不支持该 API 的浏览器退回同方向的遮罩动画，`prefers-reduced-motion` 时直接切换。
-- 单页原生 HTML / CSS / JavaScript，没有框架、构建步骤、外部字体或 CDN。
+- 纯黑 `#000000`、纯白 `#ffffff` 与中性灰，没有彩色强调、色卡、卡片底色或额外边框。
+- 右上角只有太阳 / 月亮图标，点击切换浅色 / 深色。Chromium 用 View Transitions 从右上角向左下方做圆形揭幕；其他浏览器同方向降级，`prefers-reduced-motion` 时直接切换。
+- 页面初始只有标题与一个上传框；上传后只显示文件名、换一张、阶段与进度条；完成后只显示预览、下载与重新选择。
+- **没有贴图版本选择器**，也没有品牌 / 种子选项。所有输入图稿使用同一套处理方式与同一固定噪声场。
+- 没有介绍段落、隐私说明、页脚、版本号或 GitHub 链接等非功能文字。
 
-## 转换规则
-
-这是给黄底、黑墨印刷的 LDPE 警戒带图稿用的遮罩，不是通用 AI 滤镜。
+## 转换
 
 ```text
 L = 0.2126*R + 0.7152*G + 0.0722*B             （sRGB 值归一化后）
@@ -30,68 +26,57 @@ spec = film*(1-c) + ink*c
 R = G = B = round(255*spec),  A = 255
 ```
 
-裸黄色 LDPE 膜较亮、高光较强；黑墨更哑。GTA V `normal_spec.sps` 用 `specMapIntMask=(1,0,0)` 只采样 R 通道，输出应按 `Non-Color` 数据贴图使用。
+- 输入：点击或拖入 PNG / JPG / WebP，最大 20 MB、2000 万像素。
+- 输出：固定 **2048 × 256**，RGB 等灰度、alpha 255、不透明。
+- 裸黄色 LDPE 膜较亮、高光较强；黑墨较暗、更哑。
+- GTA V `normal_spec.sps` 以 `specMapIntMask=(1,0,0)` 只采样 R 通道；输出是应按 `Non-Color` 使用的数据贴图。
+- **下载贴图** 给 `.dds`：A8R8G8B8 无压缩、完整 12 级 mipmap，共 2,796,348 字节；低层 mip 为 2×2 盒式平均。
+- **下载 PNG** 给 2048×256 不透明灰度预览／导入用 PNG，像素来自同一输出画布。
+- 全部处理在本机浏览器内，通过 FileReader / Canvas / Blob 完成；没有上传接口、后端、分析脚本或外部依赖。`localStorage` 只保存主题偏好 `spec-mask-theme`。
 
-原图稿亮度在源像素上算覆盖率，再重采样到目标尺寸；文字、徽章边缘保留抗锯齿灰度。`assets/noise-lapd.png` 和 `noise-lasd.png` 是预计算的 RGBA8 噪声板：R 通道为带基础值的裸膜光泽场，G 通道为带基础值的油墨光泽场，由 `tools/make_noise_assets.py` 使用 NumPy 可平铺高斯随机场生成。
+`assets/noise.png` 是预计算的固定 RGBA8 噪声板：R 通道是带基础值的裸膜光泽场，G 通道是带基础值的油墨光泽场，由 `tools/make_noise_assets.py` 的可平铺高斯随机场生成。浏览器版与桌面 Python 参考公式相同；Canvas 重采样与低层盒式滤波相比 Pillow Lanczos 可能带来很小边缘／低层 mip 差异，颜色阶、尺寸和主视觉一致。
 
-浏览器版与桌面 Python 工具使用同一公式与噪声种子。浏览器 Canvas 的缩放及 DDS 低层 mip 盒式滤波与 Pillow Lanczos 实现略有差别，所以边缘像素或低层 mip 可能有微小差异；实测真实 LAPD/LASD 图稿的 2048×256 输出 R 均值分别为 0.74283 / 0.75264，对应桌面版 0.74266 / 0.75259。文件格式、尺寸、主色阶、透明设计和可用性一致。
+## 本地运行与测试
 
-## 本地运行
-
-纯静态站点，无需构建：
+纯静态站点，无框架、无构建步骤、无外部字体或 CDN：
 
 ```powershell
-cd D:\DUI测试模型\spec-mask-web
 python -m http.server 8000
-# 打开 http://localhost:8000/
+# http://localhost:8000/
 ```
-
-也可以直接把整个目录发布到任意静态站点。线上为 GitHub Pages，配置为 `main` 分支根目录、HTTPS。
-
-## 测试
 
 ```powershell
 npm install
 npm test
 ```
 
-`tests/site.test.mjs` 使用 `playwright-core` 驱动本机 Chrome；不在默认路径时设置 `CHROME_PATH`。测试会在本机启动一个临时静态服务器并验证：
+`tests/site.test.mjs` 利用 `playwright-core` 驱动本机 Chrome；不在默认位置时设置 `CHROME_PATH`。测试用自己的临时静态服务器和 `tests/fixtures/` 中的合成黄底黑墨图，不依赖用户原图，验证：
 
-1. 浅色默认、太阳/月亮图标、切换时确实调用 `document.startViewTransition`、圆形动画运行并结束、主题写入 `localStorage`。
-2. 上传 `tests/fixtures/lapd_art.png`：进度出现多个真实阶段、完成后显示 2048×256 灰度预览、下载 DDS 与 PNG。
-3. 上传 `tests/fixtures/lasd_art.png`：文件名自动选中 LASD 方案，输出为 LASD 噪声种子。
-4. 手动切换方案会以当前文件重新转换；无效文件报错；“换一张”清空并回到上传框。
-5. 390×844 移动视口无横向溢出，深浅色、上传与结果布局可见。
-6. 页面无 console error / uncaught exception。
+1. 标题、极简文案、没有版本选择器或多余文案，浅色为纯白底纯黑字。
+2. 切换深色后为纯黑底纯白字，确实调用 `document.startViewTransition`、圆形动画运行并结束、主题持久化。
+3. 上传后出现真实多阶段进度；成功后只显示 `转换完成`、预览、下载与文件名，工作区隐藏。
+4. `下载贴图` 与 `下载 PNG` 都可下载，尺寸、格式与文件名正确；任意文件名走同一路径，没有版本切换。
+5. 不支持文件报错、重新上传、点击 `重新选择` 还原。
+6. 390×844 移动视口无横向溢出，深浅主题、上传和结果可用。
+7. console error / uncaught exception 为零。
 
-测试截图、下载样本写入 `tests/artifacts/`，不提交到仓库。测试用图在 `tests/fixtures/`，是专门生成的合成黄底黑墨图，不是用户原图稿。
-
-另外可用以下脚本重建静态资源：
+`tests/artifacts/` 的截图、下载样本被 git 忽略。测试图稿由 `tools/make_test_fixtures.py` 生成，不是用户图稿。
 
 ```powershell
-python tools/make_noise_assets.py   # 两张 RGBA 噪声板
-python tools/make_test_fixtures.py  # 两张测试图稿
+python tools/make_noise_assets.py   # assets/noise.png（需要 NumPy、Pillow）
+python tools/make_test_fixtures.py  # tests/fixtures/*
 ```
-
-需要 NumPy、Pillow，以及 Windows `arialbd.ttf` / `ariali.ttf`（仅测试图生成脚本用）。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
-| `index.html` | 页面结构、太阳/月亮 SVG、上传与结果控件 |
-| `styles.css` | 方框式视觉、深浅主题变量、View Transition、移动适配 |
-| `app.js` | 主题切换、拖放/文件校验、像素转换、进度、PNG/DDS/mipmap 写入和下载 |
-| `assets/noise-*.png` | LAPD、LASD 固定光泽噪声场 |
-| `tools/` | 噪声板、测试图生成脚本 |
-| `tests/site.test.mjs` | 自动化交互和文件格式验证 |
+| `index.html` | 极简页面：主题图标、上传框、进度、结果、下载 |
+| `styles.css` | 纯黑白变量、少边框、View Transition、移动适配 |
+| `app.js` | 主题、拖放 / 校验、像素转换、进度、PNG / DDS / mipmap、下载 |
+| `assets/noise.png` | 唯一固定噪声板 |
+| `tools/` | 噪声板和测试图生成脚本 |
+| `tests/site.test.mjs` | 自动化端到端测试 |
+| `.nojekyll` | GitHub Pages 静态发布 |
 
-## DDS 输出
-
-页面写出的 DDS 是旧式无压缩 A8R8G8B8（颜色掩码 R=`00FF0000`、G=`0000FF00`、B=`000000FF`、A=`FF000000`），2048×256 完整 mip 链 12 级，总大小 **2,796,348 字节**。顶层直接来自输出灰度像素，alpha 始终为 255；低层为 2×2 盒式平均。不是 BC7，没有 sRGB 伽马编码，不重新生成或修改输入图稿本身。
-
-## 隐私
-
-- 没有服务器端上传、账号、分析、cookie、localStorage 中只保存主题偏好（`spec-mask-theme`）。
-- 选择图稿后由 `FileReader` / Canvas 在本机内存中处理，关闭页面即丢弃。
-- 下载链接由 `URL.createObjectURL` 生成，并在换图或重置时撤销。
+线上由 GitHub Pages 从 `main` 根目录发布并强制 HTTPS。
